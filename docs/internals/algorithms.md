@@ -114,6 +114,18 @@ it, i.e. M's graduation merge). That is the commit `rf promote --roll N`
 advances stable to, so stable still only ever moves to points rolling stood at;
 `plan_roll_steps` then folds rolls that share a graduation commit into one step.
 
+**A roll cut from rolling inherits rolling's graduations, and they are not its
+dependencies.** The scan is ranged `<stable>..<roll>`, so a roll branched from
+the rolling branch rather than from stable meets every merge that landed on
+rolling before it was cut, on its own first-parent chain. Those are rolling's
+history, not integrations: `branches::is_rolling_history` drops any subject that
+is a `Graduate …` or whose ` into ` target is the rolling branch before the
+subjects are read. Without this, ready-room's roll 50 reported a dependency on
+roll 2 (a number since reused, its branch long pruned) and every other roll
+graduated before it, and `rf graduate` wanted `--force --reason` to get past
+"depends on roll 2, which does not exist". A real `rf integrate` merges the
+dependency into the roll, so its target is the roll and it still counts.
+
 Integrating the rolling branch itself (`[I]`, see
 [integrate](../commands/integrate.md#i--integrate-rolling)) is the one case Method
 2b cannot read off the subject: `git merge --no-ff <rolling>` leaves a subject

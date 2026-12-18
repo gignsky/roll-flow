@@ -1090,6 +1090,33 @@ fn before_into(subject: &str) -> &str {
     }
 }
 
+/// True if `subject` is a merge *into the rolling branch* — a graduation,
+/// whether written by `rf graduate` (`Graduate roll/N-… into rolling`) or by
+/// plain git (`Merge branch 'roll/N-…' into rolling`).
+///
+/// Such a merge is rolling's own history, never something a roll did. A roll cut
+/// from rolling rather than from stable (ready-room roll 50 was) carries every
+/// graduation that landed on rolling before it, on its own first-parent chain,
+/// so the `<stable>..<roll>` scan meets them all. Reading them as integrations
+/// invented a dependency on every such roll — including rolls long since
+/// promoted and pruned, or whose numbers were reused — and `rf graduate` then
+/// refused with "depends on roll N, which does not exist".
+///
+/// A real integration (`rf integrate`) merges the dependency into the *roll*, so
+/// its target is the roll and it never matches here. `Graduate ` is a subject
+/// only `rf graduate` writes, and only ever on rolling.
+fn is_rolling_history(subject: &str, rolling_branch: &str) -> bool {
+    if strip_prefix_ci(subject, "Graduate ").is_some() {
+        return true;
+    }
+    // The index comes from an ASCII-lowercased copy, byte-for-byte the same
+    // layout as `subject` (see `before_into`).
+    subject
+        .to_ascii_lowercase()
+        .find(" into ")
+        .is_some_and(|at| subject[at + " into ".len()..].trim() == rolling_branch)
+}
+
 fn subjects_contain_graduation(subjects: &[String], roll_branch: &str) -> bool {
     subjects
         .iter()
@@ -1156,7 +1183,11 @@ fn integration_deps(
 
     let mut merged_rolling = false;
     let mut deps: Vec<u32> = Vec::new();
-    for branch in subjects.iter().filter_map(|s| extract_graduated_branch(s)) {
+    for branch in subjects
+        .iter()
+        .filter(|s| !is_rolling_history(s, rolling_branch))
+        .filter_map(|s| extract_graduated_branch(s))
+    {
         match parse_roll_number(&branch, prefix) {
             Some(n) if n != roll_num => deps.push(n),
             Some(_) => {}
@@ -1492,8 +1523,8 @@ fn scan_promotion_commits(repo: &Path, stable_ref: &str) -> HashMap<String, Stri
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_graduated_branch, extract_landed_hotfix, hotfix_short_name, parse_roll_number,
-        HOTFIX_PREFIX,
+        extract_graduated_branch, extract_landed_hotfix, hotfix_short_name, is_rolling_history,
+        parse_roll_number, HOTFIX_PREFIX,
     };
 
     #[test]
@@ -1615,6 +1646,26 @@ mod tests {
             Some("feature/x")
         );
         assert_eq!(parse_roll_number("feature/x", "roll/"), None);
+    }
+
+    #[test]
+    fn merges_into_rolling_are_rolling_history_but_integrations_are_not() {
+        for s in [
+            "Graduate roll/2-1201-scoped-status into rolling",
+            "graduate roll/2-x into rolling",
+            "Merge branch 'roll/46-x' into rolling",
+            "Merge branch 'roll/46-x' into  rolling ",
+        ] {
+            assert!(is_rolling_history(s, "rolling"), "{s}");
+        }
+        for s in [
+            "Merge branch 'roll/3-x' into roll/2-y",
+            "Merge branch 'roll/3-x'",
+            "Merge branch 'rolling' into roll/2-y",
+            "merge roll/3-x",
+        ] {
+            assert!(!is_rolling_history(s, "rolling"), "{s}");
+        }
     }
 
     #[test]

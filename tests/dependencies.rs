@@ -274,3 +274,62 @@ fn reintegrating_clears_staleness() {
 
     assert!(stale_deps(&sb, "roll/2-0612-beta").is_empty());
 }
+
+// ── A roll cut from rolling inherits rolling's graduations ────────────────────
+//
+// The regression these guard (ready-room roll 50): a roll branched from the
+// rolling branch, not from stable, carries rolling's own first-parent history —
+// every `Graduate roll/N-… into rolling` merge that landed before it was cut.
+// Those subjects name rolls the new roll never integrated, so the dependency
+// scan used to report all of them as dependencies, including rolls long since
+// promoted and pruned, or whose numbers were reused. `rf graduate` then refused
+// with "depends on roll N, which does not exist" and wanted `--force`.
+
+/// Roll 1 graduated onto rolling; roll 2 is then cut from `rolling` (not from
+/// `main`) and has done nothing but its own work. Leaves HEAD on `rolling`.
+fn sandbox_with_roll_cut_from_rolling() -> Sandbox {
+    let sb = Sandbox::plain();
+    sb.init();
+
+    sb.create_roll("alpha", "0611");
+    sb.commit_file("alpha.txt", "a\n", "alpha work");
+    assert!(sb.rf(&["graduate"]).success, "graduate alpha");
+
+    sb.git(&["checkout", "rolling"]);
+    sb.git(&["checkout", "-b", "roll/2-0612-beta"]);
+    sb.commit_file("beta.txt", "b\n", "beta work");
+    sb.git(&["checkout", "rolling"]);
+    sb
+}
+
+#[test]
+fn a_roll_cut_from_rolling_does_not_depend_on_rolls_graduated_before_it() {
+    let sb = sandbox_with_roll_cut_from_rolling();
+
+    assert!(deps(&sb, "roll/2-0612-beta").is_empty());
+    assert!(dependants(&sb, "roll/1-0611-alpha").is_empty());
+}
+
+#[test]
+fn a_graduated_roll_whose_branch_is_gone_is_no_phantom_dependency() {
+    let sb = sandbox_with_roll_cut_from_rolling();
+    // Roll 1 promoted and pruned, or its number reused: nothing named roll/1 is left.
+    sb.git(&["branch", "-D", "roll/1-0611-alpha"]);
+
+    assert!(deps(&sb, "roll/2-0612-beta").is_empty());
+    assert_eq!(sb.roll_state("roll/2-0612-beta").as_deref(), Some("active"));
+}
+
+#[test]
+fn a_real_integration_still_counts_in_a_roll_cut_from_rolling() {
+    let sb = sandbox_with_roll_cut_from_rolling();
+    sb.git(&["checkout", "main"]);
+    sb.create_roll("gamma", "0613");
+    sb.commit_file("gamma.txt", "g\n", "gamma work");
+    sb.git(&["checkout", "roll/2-0612-beta"]);
+    let out = sb.rf(&["integrate", "roll/3-0613-gamma"]);
+    assert!(out.success, "integrate gamma into beta: {}", out.combined());
+    sb.git(&["checkout", "rolling"]);
+
+    assert_eq!(deps(&sb, "roll/2-0612-beta"), vec![3]);
+}
